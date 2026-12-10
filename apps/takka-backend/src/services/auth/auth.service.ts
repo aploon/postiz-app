@@ -72,7 +72,12 @@ export class AuthService {
           throw new Error('Registration is disabled');
         }
 
-        if (!(await this._organizationService.isInvitationValid(addToOrg.id))) {
+        if (
+          !(await this._organizationService.isInvitationValid(
+            addToOrg.id,
+            addToOrg.orgId
+          ))
+        ) {
           throw new Error('This invitation is no longer valid');
         }
 

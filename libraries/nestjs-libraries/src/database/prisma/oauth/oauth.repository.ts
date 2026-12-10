@@ -186,6 +186,7 @@ export class OAuthRepository {
       where: {
         accessToken: encryptedToken,
         revokedAt: null,
+        organization: { disabled: false },
       },
       include: {
         organization: {

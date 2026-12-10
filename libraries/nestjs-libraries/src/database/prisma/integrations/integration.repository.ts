@@ -117,6 +117,8 @@ export class IntegrationRepository {
     return this._plugs.model.plugs.findFirst({
       where: {
         id: plugId,
+        integration: { deletedAt: null },
+        organization: { disabled: false },
       },
       include: {
         integration: true,

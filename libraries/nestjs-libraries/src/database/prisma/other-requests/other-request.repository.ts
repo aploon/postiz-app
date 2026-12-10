@@ -224,6 +224,7 @@ export class OtherRequestRepository {
   async listForMonthlyReport(from: Date, to: Date, organizationId?: string) {
     return this._otherRequest.model.otherRequest.findMany({
       where: {
+        organization: { disabled: false },
         createdAt: {
           gte: from,
           lte: to,

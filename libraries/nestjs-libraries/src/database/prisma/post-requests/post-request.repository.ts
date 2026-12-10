@@ -258,6 +258,7 @@ export class PostRequestRepository {
     return this._postRequest.model.postRequest.findMany({
       where: {
         status: { not: PostRequestStatus.DRAFT },
+        organization: { disabled: false },
         createdAt: {
           gte: from,
           lte: to,

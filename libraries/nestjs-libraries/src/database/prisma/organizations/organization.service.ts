@@ -1,5 +1,6 @@
 import { CreateOrgUserDto } from '@gitroom/nestjs-libraries/dtos/auth/create.org.user.dto';
 import {
+  BadRequestException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -12,6 +13,7 @@ import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/n
 import { AddTeamMemberDto } from '@gitroom/nestjs-libraries/dtos/settings/add.team.member.dto';
 import { AuthService } from '@gitroom/helpers/auth/auth.service';
 import dayjs from 'dayjs';
+import { TemporalService } from 'nestjs-temporal-core';
 import {
   InvitationStatus,
   Organization,
@@ -29,7 +31,8 @@ export class OrganizationService {
   constructor(
     private _organizationRepository: OrganizationRepository,
     private _notificationsService: NotificationService,
-    private _usersRepository: UsersRepository
+    private _usersRepository: UsersRepository,
+    private _temporalService: TemporalService
   ) {}
   async createOrgAndUser(
     body: Omit<CreateOrgUserDto, 'providerToken'> & { providerId?: string },
@@ -69,6 +72,63 @@ export class OrganizationService {
     return this._organizationRepository.listForTakkaAdmin(page);
   }
 
+  createOrganization(user: User, organizationName: string) {
+    if (!user?.isTakkaAdmin) {
+      throw new ForbiddenException('Unauthorized');
+    }
+
+    const name = organizationName?.trim();
+    if (!name || name.length < 3) {
+      throw new BadRequestException('Organization name is required');
+    }
+
+    if (this.isTakkatech({ name })) {
+      throw new ForbiddenException('This organization name is reserved');
+    }
+
+    return this._organizationRepository.createOrganizationOnly(name);
+  }
+
+  async updateDisabled(user: User, id: string, disabled: boolean) {
+    await this.assertManageableOrganization(user, id);
+    return this._organizationRepository.updateDisabled(id, disabled);
+  }
+
+  async deleteOrganization(user: User, id: string) {
+    await this.assertManageableOrganization(user, id);
+
+    const work = await this._organizationRepository.getScheduledWork(id);
+    const deleted = await this._organizationRepository.deleteOrganization(id);
+
+    for (const workflowId of [
+      ...(work?.post || []).map((p) => `post_${p.id}`),
+      ...(work?.autoPost || []).map((p) => `autopost-${p.id}`),
+      `digest_email_workflow_${id}`,
+      `streak_${id}`,
+    ]) {
+      try {
+        await this._temporalService.terminateWorkflow(workflowId);
+      } catch (err) {}
+    }
+
+    return deleted;
+  }
+
+  private async assertManageableOrganization(user: User, id: string) {
+    if (!user?.isTakkaAdmin) {
+      throw new ForbiddenException('Unauthorized');
+    }
+
+    const organization = await this.getOrgById(id);
+    if (!organization) {
+      throw new NotFoundException('Organization not found');
+    }
+
+    if (this.isTakkatech(organization)) {
+      throw new ForbiddenException('Takkatech cannot be disabled or deleted');
+    }
+  }
+
   async createMaxUser(id: string, name: string, saasName: string, email: string) {
     return this._organizationRepository.createMaxUser(id, name, saasName, email);
   }
@@ -80,7 +140,7 @@ export class OrganizationService {
     role: 'USER' | 'ADMIN' | 'SUPERADMIN',
     makeTakkaAdmin = false
   ) {
-    if (!(await this.isInvitationValid(id))) {
+    if (!(await this.isInvitationValid(id, orgId))) {
       return false;
     }
 
@@ -113,7 +173,12 @@ export class OrganizationService {
     return added;
   }
 
-  async isInvitationValid(id: string) {
+  async isInvitationValid(id: string, orgId: string) {
+    const organization = await this.getOrgById(orgId);
+    if (!organization || organization.disabled) {
+      return false;
+    }
+
     const invitation = await this._organizationRepository.getInvitationById(id);
 
     // Links created before invitations were stored have no record: their
@@ -206,21 +271,14 @@ export class OrganizationService {
       }
 
       if (body.organizationId === 'new') {
-        const name = body.organizationName?.trim();
-        if (!name || name.length < 3) {
-          throw new Error('Organization name is required');
-        }
-        if (this.isTakkatech({ name })) {
-          throw new ForbiddenException('This organization name is reserved');
-        }
-
-        const created = await this._organizationRepository.createOrganizationOnly(
-          name
+        const created = await this.createOrganization(
+          user,
+          body.organizationName || ''
         );
         orgId = created.id;
       } else {
         const target = await this.getOrgById(body.organizationId);
-        if (!target) {
+        if (!target || target.disabled) {
           throw new Error('Organization not found');
         }
         orgId = body.organizationId;

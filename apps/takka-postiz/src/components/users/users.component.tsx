@@ -31,7 +31,7 @@ type UserRow = {
     id: string;
     role: 'USER' | 'ADMIN' | 'SUPERADMIN';
     disabled: boolean;
-    organization: { id: string; name: string };
+    organization: { id: string; name: string; disabled: boolean };
   }>;
 };
 
@@ -262,11 +262,12 @@ export const UsersComponent = () => {
                       key={p.id}
                       className={clsx(
                         'px-[8px] py-[2px] rounded-[4px] border border-newTableBorder',
-                        p.disabled && 'opacity-50'
+                        (p.disabled || p.organization.disabled) && 'opacity-50'
                       )}
                     >
                       {p.organization.name} · {roleLabel(p.role)}
-                      {p.disabled && ` (${t('disabled', 'Disabled')})`}
+                      {(p.disabled || p.organization.disabled) &&
+                        ` (${t('disabled', 'Disabled')})`}
                     </span>
                   ))}
                 </div>

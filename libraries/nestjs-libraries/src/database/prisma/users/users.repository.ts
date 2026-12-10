@@ -264,7 +264,7 @@ export class UsersRepository {
               id: true,
               role: true,
               disabled: true,
-              organization: { select: { id: true, name: true } },
+              organization: { select: { id: true, name: true, disabled: true } },
             },
             orderBy: { createdAt: 'asc' },
           },

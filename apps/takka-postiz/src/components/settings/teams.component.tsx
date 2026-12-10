@@ -486,9 +486,8 @@ export const TeamsComponent = () => {
                       )}
                       {+myLevel > +getLevel(p.role) && (
                         <Button
-                          className={`!bg-customColor3 !h-[24px] border border-customColor21 rounded-[4px] text-[12px]`}
+                          className="!bg-red-500/15 !text-red-400 hover:!bg-red-500/25 !h-[24px] rounded-[4px] text-[12px]"
                           onClick={remove(p)}
-                          secondary={true}
                         >
                           <div className="flex justify-center items-center gap-[4px]">
                             <div>

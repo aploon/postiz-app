@@ -337,14 +337,23 @@ export const DecisionModal: FC<{
   approveLabel: string;
   cancelLabel: string;
   onlyApprove: boolean;
+  danger?: boolean;
   resolution: (value: boolean) => void;
-}> = ({ description, cancelLabel, approveLabel, resolution, onlyApprove }) => {
+}> = ({
+  description,
+  cancelLabel,
+  approveLabel,
+  resolution,
+  onlyApprove,
+  danger,
+}) => {
   const { closeCurrent } = useModals();
   return (
     <div className="flex flex-col">
       <div>{description}</div>
       <div className="flex gap-[12px] mt-[16px]">
         <Button
+          className={danger ? '!bg-red-700' : undefined}
           onClick={() => {
             resolution(true);
             closeCurrent();
@@ -374,6 +383,7 @@ export const areYouSure = ({
   description = 'Are you sure you want to close this modal?' as any,
   approveLabel = 'Yes',
   cancelLabel = 'No',
+  danger = false,
 } = {}): Promise<boolean> => {
   return new Promise<boolean>((newRes) => {
     decisionModalEmitter.emit('open', {
@@ -381,6 +391,7 @@ export const areYouSure = ({
       description,
       approveLabel,
       cancelLabel,
+      danger,
       newRes,
     });
   });
@@ -403,11 +414,14 @@ export const useDecisionModal = () => {
       onlyApprove = false,
       approveLabel = 'Yes',
       cancelLabel = 'No',
+      danger = false,
       newRes = undefined as any,
     } = {}) => {
       return new Promise<boolean>((res) => {
         modals.openModal({
           title,
+          size: 480,
+          maxSize: '100vw',
           askClose: false,
           onClose: () => res(false),
           children: (
@@ -417,6 +431,7 @@ export const useDecisionModal = () => {
               description={description}
               approveLabel={approveLabel}
               cancelLabel={cancelLabel}
+              danger={danger}
             />
           ),
         });

@@ -216,7 +216,7 @@ export const PostRequestCategoriesComponent = () => {
                   <button
                     type="button"
                     onClick={remove(item)}
-                    className="h-[36px] px-[14px] rounded-[8px] text-[13px] font-[500] border border-newTableBorder text-red-400 hover:bg-red-500/10 cursor-pointer"
+                    className="h-[36px] px-[14px] rounded-[8px] text-[13px] font-[500] border border-transparent bg-red-500/15 text-red-400 hover:bg-red-500/25 cursor-pointer"
                   >
                     {t('delete', 'Delete')}
                   </button>

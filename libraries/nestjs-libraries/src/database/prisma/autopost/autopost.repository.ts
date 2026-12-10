@@ -42,6 +42,7 @@ export class AutopostRepository {
       where: {
         id,
         deletedAt: null,
+        organization: { disabled: false },
       },
     });
   }
