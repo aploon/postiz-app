@@ -3,6 +3,7 @@
 import { useForm, SubmitHandler, FormProvider } from 'react-hook-form';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { Button } from '@gitroom/react/form/button';
 import { Input } from '@gitroom/react/form/input';
 import { useMemo, useState } from 'react';
@@ -25,6 +26,7 @@ export function Login() {
   const t = useT();
   const [loading, setLoading] = useState(false);
   const [notActivated, setNotActivated] = useState(false);
+  const isTeamInvite = useSearchParams()?.get('team') === '1';
   const { isGeneral, neynarClientId, billingEnabled, genericOauth } =
     useVariables();
   const resolver = useMemo(() => {
@@ -54,7 +56,13 @@ export function Login() {
         setNotActivated(true);
       } else {
         form.setError('email', {
-          message: errorMessage,
+          message:
+            errorMessage === 'User has no active organization'
+              ? t(
+                  'no_active_organization',
+                  'Your account is not attached to any active organization. Please contact your administrator.'
+                )
+              : errorMessage,
         });
       }
       setLoading(false);
@@ -68,6 +76,14 @@ export function Login() {
             <h1 className="text-[40px] font-[500] -tracking-[0.8px] text-start cursor-pointer">
               {t('sign_in', 'Sign In')}
             </h1>
+            {isTeamInvite && (
+              <p className="mt-[8px] text-[14px]">
+                {t(
+                  'sign_in_to_accept_invitation',
+                  'Sign in with your existing account to accept the invitation.'
+                )}
+              </p>
+            )}
           </div>
           {/* <div className="text-[14px] mt-[32px] mb-[12px]">
             {t('continue_with', 'Continue With')}

@@ -463,6 +463,85 @@ const ImportDebugPost = () => {
   );
 };
 
+const useImpersonationLogs = () => {
+  const fetch = useFetch();
+  const load = useCallback(async () => {
+    return (await fetch('/admin/impersonations')).json();
+  }, [fetch]);
+
+  return useSWR<
+    Array<{
+      id: string;
+      createdAt: string;
+      admin: { email: string };
+      user: { email: string };
+      organization: { name: string };
+    }>
+  >('impersonation-logs', load, {
+    revalidateOnFocus: false,
+    revalidateOnReconnect: false,
+    revalidateIfStale: false,
+    revalidateOnMount: true,
+    refreshWhenHidden: false,
+    refreshWhenOffline: false,
+  });
+};
+
+const ImpersonationLogsModal: FC = () => {
+  const t = useT();
+  const { data, isLoading } = useImpersonationLogs();
+  const logs = Array.isArray(data) ? data : [];
+
+  if (isLoading) {
+    return <div>{t('loading', 'Loading...')}</div>;
+  }
+
+  if (!logs.length) {
+    return (
+      <div>{t('no_impersonation_logs', 'No account has been accessed yet.')}</div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col max-h-[60vh] overflow-y-auto">
+      {logs.map((log) => (
+        <div
+          key={log.id}
+          className="flex flex-wrap gap-[8px] justify-between py-[10px] border-b border-newTableBorder last:border-b-0 text-[14px]"
+        >
+          <div className="break-words min-w-0">
+            {log.admin.email} → {log.user.email} ({log.organization.name})
+          </div>
+          <div className="text-newTableText">
+            {new Date(log.createdAt).toLocaleString()}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+};
+
+const ImpersonationLogs: FC = () => {
+  const t = useT();
+  const modals = useModals();
+  const openLogs = useCallback(() => {
+    modals.openModal({
+      title: t('impersonation_logs', 'Access history'),
+      withCloseButton: true,
+      children: <ImpersonationLogsModal />,
+    });
+  }, [modals, t]);
+
+  return (
+    <div
+      className="px-[10px] cursor-pointer whitespace-nowrap underline"
+      onClick={openLogs}
+    >
+      {t('impersonation_logs', 'Access history')}
+    </div>
+  );
+};
+
 export const Impersonate = () => {
   const fetch = useFetch();
   const [name, setName] = useState('');
@@ -472,12 +551,15 @@ export const Impersonate = () => {
     if (!name) {
       return [];
     }
-    const value = await (await fetch(`/user/impersonate?name=${name}`)).json();
+    const value = await (
+      await fetch(`/user/impersonate?name=${encodeURIComponent(name)}`)
+    ).json();
     return value;
   }, [name]);
   const stopImpersonating = useCallback(async () => {
     if (!isSecured) {
       setCookie('impersonate', '', -10);
+      setCookie('showorg', '', -10);
     } else {
       await fetch(`/user/impersonate`, {
         method: 'POST',
@@ -517,6 +599,8 @@ export const Impersonate = () => {
         id: curr.id,
         name: curr.user.name,
         email: curr.user.email,
+        organization: curr.organization.name,
+        role: curr.role,
       }),
       []
     );
@@ -556,6 +640,7 @@ export const Impersonate = () => {
                     onChange={(e) => setName(e.target.value)}
                   />
                 </div>
+                <ImpersonationLogs />
                 <ImportDebugPost />
                 <AddAnnouncement />
                 <ViewErrors />
@@ -576,8 +661,9 @@ export const Impersonate = () => {
                     key={user.id}
                     className="p-[10px] border-b border-customColor6 hover:bg-tableBorder cursor-pointer"
                   >
-                    {t('user_1', 'user:')}
-                    {user.id.split('-').at(-1)} - {user.name} - {user.email}
+                    {t('user_1', 'user:')}{' '}
+                    {user.name ? `${user.name} - ` : ''}
+                    {user.email} - {user.organization} ({user.role})
                   </div>
                 ))}
               </div>

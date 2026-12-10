@@ -6,7 +6,7 @@ import { useUser } from '@gitroom/takka-postiz/components/layout/user.context';
 
 const SUPERADMIN_ONLY_PREFIXES = ['/launches', '/analytics'];
 const ADMIN_AND_SUPERADMIN_PREFIXES = ['/media'];
-const TAKKA_ADMIN_ONLY_PREFIXES = ['/organizations'];
+const TAKKA_ADMIN_ONLY_PREFIXES = ['/organizations', '/users'];
 
 export const RoleRouteGuard: FC = () => {
   const user = useUser();

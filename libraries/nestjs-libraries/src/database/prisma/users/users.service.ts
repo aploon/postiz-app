@@ -1,9 +1,10 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
 } from '@nestjs/common';
 import { UsersRepository } from '@gitroom/nestjs-libraries/database/prisma/users/users.repository';
-import { Provider } from '@prisma/client';
+import { Provider, User } from '@prisma/client';
 import { UserDetailDto } from '@gitroom/nestjs-libraries/dtos/users/user.details.dto';
 import { EmailNotificationsDto } from '@gitroom/nestjs-libraries/dtos/users/email-notifications.dto';
 import { OrganizationRepository } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.repository';
@@ -87,6 +88,43 @@ export class UsersService {
 
   findTakkaAdmins() {
     return this._usersRepository.findTakkaAdmins();
+  }
+
+  listUsers(
+    user: User,
+    filters: { page?: number; search?: string; organizationId?: string }
+  ) {
+    if (!user?.isTakkaAdmin) {
+      throw new ForbiddenException('Unauthorized');
+    }
+
+    return this._usersRepository.listUsers(filters);
+  }
+
+  async updateTakkaAdmin(user: User, id: string, isTakkaAdmin: boolean) {
+    if (!user?.isTakkaAdmin) {
+      throw new ForbiddenException('Unauthorized');
+    }
+
+    if (user.id === id) {
+      throw new BadRequestException('You cannot update your own status');
+    }
+
+    if (isTakkaAdmin) {
+      const takkaOrg =
+        await this._organizationRepository.ensureTakkatechOrganization();
+      const member = await this._organizationRepository.getTeamMember(
+        takkaOrg.id,
+        id
+      );
+      if (!member || member.disabled) {
+        throw new BadRequestException(
+          'Only active Takkatech members can be Takka admins'
+        );
+      }
+    }
+
+    return this._usersRepository.updateTakkaAdmin(id, isTakkaAdmin);
   }
 
   countTakkaAdmins() {

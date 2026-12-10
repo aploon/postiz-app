@@ -1,5 +1,6 @@
 import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
 import {
+  InvitationStatus,
   PostRequestStatus,
   Role,
   ShortLinkPreference,
@@ -9,6 +10,8 @@ import { Injectable } from '@nestjs/common';
 import { AuthService } from '@gitroom/helpers/auth/auth.service';
 import { CreateOrgUserDto } from '@gitroom/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
+
+export const TAKKATECH_ORG_NAME = 'Takkatech';
 
 const DISPLAY_POST_REQUEST_STATUSES: PostRequestStatus[] = [
   PostRequestStatus.APPROVED,
@@ -23,7 +26,9 @@ export class OrganizationRepository {
     private _organization: PrismaRepository<'organization'>,
     private _userOrg: PrismaRepository<'userOrganization'>,
     private _user: PrismaRepository<'user'>,
-    private _postRequest: PrismaRepository<'postRequest'>
+    private _postRequest: PrismaRepository<'postRequest'>,
+    private _invitation: PrismaRepository<'organizationInvitation'>,
+    private _impersonationLog: PrismaRepository<'impersonationLog'>
   ) {}
 
   createMaxUser(id: string, name: string, saasName: string, email: string) {
@@ -189,16 +194,26 @@ export class OrganizationRepository {
             },
           },
           {
+            organization: {
+              name: {
+                contains: name,
+                mode: 'insensitive',
+              },
+            },
+          },
+          {
             user: {
               OR: [
                 {
                   name: {
                     contains: name,
+                    mode: 'insensitive',
                   },
                 },
                 {
                   email: {
                     contains: name,
+                    mode: 'insensitive',
                   },
                 },
                 {
@@ -213,9 +228,11 @@ export class OrganizationRepository {
       },
       select: {
         id: true,
+        role: true,
         organization: {
           select: {
             id: true,
+            name: true,
           },
         },
         user: {
@@ -226,6 +243,34 @@ export class OrganizationRepository {
           },
         },
       },
+    });
+  }
+
+  createImpersonationLog(
+    adminId: string,
+    userId: string,
+    organizationId: string
+  ) {
+    return this._impersonationLog.model.impersonationLog.create({
+      data: {
+        adminId,
+        userId,
+        organizationId,
+      },
+    });
+  }
+
+  listImpersonationLogs() {
+    return this._impersonationLog.model.impersonationLog.findMany({
+      select: {
+        id: true,
+        createdAt: true,
+        admin: { select: { email: true } },
+        user: { select: { email: true } },
+        organization: { select: { name: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
     });
   }
 
@@ -283,6 +328,7 @@ export class OrganizationRepository {
           },
         },
       },
+      orderBy: { createdAt: 'asc' },
     });
   }
 
@@ -474,6 +520,7 @@ export class OrganizationRepository {
       },
       select: {
         users: {
+          where: { disabled: false },
           select: {
             role: true,
             user: {
@@ -491,6 +538,104 @@ export class OrganizationRepository {
     });
   }
 
+  async getTeamMembers(orgId: string) {
+    return this._organization.model.organization.findUnique({
+      where: {
+        id: orgId,
+      },
+      select: {
+        users: {
+          select: {
+            role: true,
+            disabled: true,
+            user: {
+              select: {
+                id: true,
+                email: true,
+                name: true,
+                lastName: true,
+              },
+            },
+          },
+          orderBy: { createdAt: 'asc' },
+        },
+      },
+    });
+  }
+
+  getTeamMember(orgId: string, userId: string) {
+    return this._userOrg.model.userOrganization.findUnique({
+      where: {
+        userId_organizationId: {
+          userId,
+          organizationId: orgId,
+        },
+      },
+    });
+  }
+
+  updateTeamMember(
+    orgId: string,
+    userId: string,
+    data: { role?: Role; disabled?: boolean }
+  ) {
+    return this._userOrg.model.userOrganization.update({
+      where: {
+        userId_organizationId: {
+          userId,
+          organizationId: orgId,
+        },
+      },
+      data,
+    });
+  }
+
+  createInvitation(data: {
+    organizationId: string;
+    invitedByUserId: string;
+    email: string | null;
+    role: Role;
+    makeTakkaAdmin: boolean;
+    expiresAt: Date;
+  }) {
+    return this._invitation.model.organizationInvitation.create({ data });
+  }
+
+  getInvitationById(id: string) {
+    return this._invitation.model.organizationInvitation.findUnique({
+      where: { id },
+    });
+  }
+
+  listPendingInvitations(orgId?: string) {
+    return this._invitation.model.organizationInvitation.findMany({
+      where: {
+        status: InvitationStatus.PENDING,
+        ...(orgId ? { organizationId: orgId } : {}),
+      },
+      select: {
+        id: true,
+        email: true,
+        role: true,
+        makeTakkaAdmin: true,
+        expiresAt: true,
+        organization: { select: { id: true, name: true } },
+        invitedBy: { select: { email: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  updateInvitation(
+    id: string,
+    data: { status?: InvitationStatus; expiresAt?: Date }
+  ) {
+    return this._invitation.model.organizationInvitation.update({
+      where: { id },
+      data,
+    });
+  }
+
   getAllUsersOrgs(orgId: string) {
     return this._organization.model.organization.findUnique({
       where: {
@@ -498,6 +643,7 @@ export class OrganizationRepository {
       },
       select: {
         users: {
+          where: { disabled: false },
           select: {
             user: {
               select: {
@@ -562,7 +708,7 @@ export class OrganizationRepository {
 
   async ensureTakkatechOrganization() {
     const existing = await this._organization.model.organization.findFirst({
-      where: { name: 'Takkatech' },
+      where: { name: TAKKATECH_ORG_NAME },
     });
 
     if (existing) {
@@ -571,7 +717,7 @@ export class OrganizationRepository {
 
     return this._organization.model.organization.create({
       data: {
-        name: 'Takkatech',
+        name: TAKKATECH_ORG_NAME,
         apiKey: AuthService.fixedEncryption(makeId(20)),
         allowTrial: true,
         isTrailing: true,

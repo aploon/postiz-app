@@ -63,6 +63,10 @@ export class AuthMiddleware implements NestMiddleware {
         );
 
         if (loadImpersonate) {
+          // Kept to know who is really behind the impersonated user
+          // @ts-ignore
+          req.impersonatedBy = user.id;
+
           user = loadImpersonate.user;
           user.isSuperAdmin = true;
           delete user.password;
@@ -78,7 +82,17 @@ export class AuthMiddleware implements NestMiddleware {
             );
           // eslint-disable-next-line @typescript-eslint/ban-ts-comment
           // @ts-expect-error
-          req.org = loadImpersonate.organization;
+          req.org =
+            (await this._organizationService.getOrgsByUserId(user.id)).find(
+              (org) => org.id === orgHeader && !org.users[0].disabled
+            ) || loadImpersonate.organization;
+
+          // A Takka admin only acts as such inside the Takkatech organization
+          user.isTakkaAdmin =
+            user.isTakkaAdmin &&
+            // @ts-ignore
+            this._organizationService.isTakkatech(req.org);
+
           next();
           return;
         }
@@ -91,13 +105,17 @@ export class AuthMiddleware implements NestMiddleware {
       const setOrg =
         organization.find((org) => org.id === orgHeader) || organization[0];
 
-      if (!organization) {
+      if (!setOrg) {
         throw new HttpForbiddenException();
       }
 
       if (!setOrg.apiKey) {
         await this._organizationService.updateApiKey(setOrg.id);
       }
+
+      // A Takka admin only acts as such inside the Takkatech organization
+      user.isTakkaAdmin =
+        user.isTakkaAdmin && this._organizationService.isTakkatech(setOrg);
 
       // eslint-disable-next-line @typescript-eslint/ban-ts-comment
       // @ts-expect-error

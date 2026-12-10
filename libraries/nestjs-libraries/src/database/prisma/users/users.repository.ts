@@ -1,6 +1,6 @@
 import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
 import { Injectable } from '@nestjs/common';
-import { Provider } from '@prisma/client';
+import { Prisma, Provider } from '@prisma/client';
 import { AuthService } from '@gitroom/helpers/auth/auth.service';
 import { UserDetailDto } from '@gitroom/nestjs-libraries/dtos/users/user.details.dto';
 import { EmailNotificationsDto } from '@gitroom/nestjs-libraries/dtos/users/email-notifications.dto';
@@ -206,6 +206,80 @@ export class UsersRepository {
         email: true,
       },
     });
+  }
+
+  updateTakkaAdmin(id: string, isTakkaAdmin: boolean) {
+    return this._user.model.user.update({
+      where: {
+        id,
+      },
+      data: {
+        isTakkaAdmin,
+      },
+      select: {
+        id: true,
+        isTakkaAdmin: true,
+      },
+    });
+  }
+
+  async listUsers(filters: {
+    page?: number;
+    search?: string;
+    organizationId?: string;
+  }) {
+    const pageSize = 20;
+    const pageNum = Math.max(0, (filters.page || 1) - 1);
+    const search = filters.search?.trim();
+
+    const where: Prisma.UserWhereInput = {
+      ...(filters.organizationId
+        ? { organizations: { some: { organizationId: filters.organizationId } } }
+        : {}),
+      ...(search
+        ? {
+            OR: [
+              { email: { contains: search, mode: 'insensitive' } },
+              { name: { contains: search, mode: 'insensitive' } },
+              { lastName: { contains: search, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
+    };
+
+    const [total, results] = await Promise.all([
+      this._user.model.user.count({ where }),
+      this._user.model.user.findMany({
+        where,
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          lastName: true,
+          activated: true,
+          isTakkaAdmin: true,
+          createdAt: true,
+          organizations: {
+            select: {
+              id: true,
+              role: true,
+              disabled: true,
+              organization: { select: { id: true, name: true } },
+            },
+            orderBy: { createdAt: 'asc' },
+          },
+        },
+        orderBy: { email: 'asc' },
+        skip: pageNum * pageSize,
+        take: pageSize,
+      }),
+    ]);
+
+    return {
+      results,
+      pages: Math.max(1, Math.ceil(total / pageSize)),
+      total,
+    };
   }
 
   countTakkaAdmins() {

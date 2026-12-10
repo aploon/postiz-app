@@ -267,7 +267,7 @@ export function RegisterAfter({
                   {t('already_have_an_account', 'Already Have An Account?')}
                   &nbsp;
                   <Link
-                    href="/auth/login"
+                    href={isTeamInvite ? '/auth/login?team=1' : '/auth/login'}
                     className="underline  cursor-pointer"
                   >
                     {t('sign_in', 'Sign In')}

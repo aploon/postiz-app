@@ -72,6 +72,10 @@ export class AuthService {
           throw new Error('Registration is disabled');
         }
 
+        if (!(await this._organizationService.isInvitationValid(addToOrg.id))) {
+          throw new Error('This invitation is no longer valid');
+        }
+
         let createdUser: any;
         let addedOrg: any = false;
 
@@ -83,7 +87,8 @@ export class AuthService {
             const created = await this._organizationService.createTakkaAdminUser(
               { email: body.email, password: body.password },
               ip,
-              userAgent
+              userAgent,
+              addToOrg.id
             );
 
             createdUser = created.user;
@@ -131,7 +136,26 @@ export class AuthService {
         throw new Error('User is not activated');
       }
 
-      return { addedOrg: false, jwt: await this.jwt(user) };
+      // An existing user can accept an invitation by signing in
+      const addedOrg =
+        addToOrg && typeof addToOrg !== 'boolean'
+          ? await this._organizationService.addUserToOrg(
+              user.id,
+              addToOrg.id,
+              addToOrg.orgId,
+              addToOrg.role,
+              addToOrg.makeTakkaAdmin
+            )
+          : false;
+
+      const organizations = (
+        await this._organizationService.getOrgsByUserId(user.id)
+      ).filter((f) => !f.users[0].disabled);
+      if (!organizations.length) {
+        throw new Error('User has no active organization');
+      }
+
+      return { addedOrg, jwt: await this.jwt(user) };
     }
 
     const user = await this.loginOrRegisterProvider(
@@ -147,7 +171,8 @@ export class AuthService {
             user.id,
             addToOrg.id,
             addToOrg.orgId,
-            addToOrg.role
+            addToOrg.role,
+            addToOrg.makeTakkaAdmin
           )
         : false;
     return { addedOrg, jwt: await this.jwt(user) };

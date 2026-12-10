@@ -1,19 +1,35 @@
 import { CreateOrgUserDto } from '@gitroom/nestjs-libraries/dtos/auth/create.org.user.dto';
-import { ForbiddenException, Injectable } from '@nestjs/common';
-import { OrganizationRepository } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.repository';
+import {
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  OrganizationRepository,
+  TAKKATECH_ORG_NAME,
+} from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.repository';
 import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
 import { AddTeamMemberDto } from '@gitroom/nestjs-libraries/dtos/settings/add.team.member.dto';
 import { AuthService } from '@gitroom/helpers/auth/auth.service';
 import dayjs from 'dayjs';
-import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
-import { Organization, ShortLinkPreference, User } from '@prisma/client';
+import {
+  InvitationStatus,
+  Organization,
+  OrganizationInvitation,
+  Role,
+  ShortLinkPreference,
+  User,
+} from '@prisma/client';
+import { UsersRepository } from '@gitroom/nestjs-libraries/database/prisma/users/users.repository';
+import { UpdateTeamMemberDto } from '@gitroom/nestjs-libraries/dtos/settings/update.team.member.dto';
 import { AutopostService } from '@gitroom/nestjs-libraries/database/prisma/autopost/autopost.service';
 
 @Injectable()
 export class OrganizationService {
   constructor(
     private _organizationRepository: OrganizationRepository,
-    private _notificationsService: NotificationService
+    private _notificationsService: NotificationService,
+    private _usersRepository: UsersRepository
   ) {}
   async createOrgAndUser(
     body: Omit<CreateOrgUserDto, 'providerToken'> & { providerId?: string },
@@ -57,13 +73,63 @@ export class OrganizationService {
     return this._organizationRepository.createMaxUser(id, name, saasName, email);
   }
 
-  addUserToOrg(
+  async addUserToOrg(
     userId: string,
     id: string,
     orgId: string,
-    role: 'USER' | 'ADMIN' | 'SUPERADMIN'
+    role: 'USER' | 'ADMIN' | 'SUPERADMIN',
+    makeTakkaAdmin = false
   ) {
-    return this._organizationRepository.addUserToOrg(userId, id, orgId, role);
+    if (!(await this.isInvitationValid(id))) {
+      return false;
+    }
+
+    // Opening a link while already a member must not use up the invitation
+    const member = await this._organizationRepository.getTeamMember(
+      orgId,
+      userId
+    );
+    if (member) {
+      return member.disabled ? false : member;
+    }
+
+    const added = await this._organizationRepository.addUserToOrg(
+      userId,
+      id,
+      orgId,
+      role
+    );
+
+    if (!added) {
+      return false;
+    }
+
+    if (makeTakkaAdmin) {
+      await this._usersRepository.updateTakkaAdmin(userId, true);
+    }
+
+    await this.acceptInvitation(id);
+
+    return added;
+  }
+
+  async isInvitationValid(id: string) {
+    const invitation = await this._organizationRepository.getInvitationById(id);
+
+    // Links created before invitations were stored have no record: their
+    // expiration is still checked through the signed timeLimit.
+    return !invitation || invitation.status === InvitationStatus.PENDING;
+  }
+
+  private async acceptInvitation(id: string) {
+    const invitation = await this._organizationRepository.getInvitationById(id);
+    if (!invitation) {
+      return;
+    }
+
+    await this._organizationRepository.updateInvitation(id, {
+      status: InvitationStatus.ACCEPTED,
+    });
   }
 
   getOrgById(id: string) {
@@ -86,12 +152,28 @@ export class OrganizationService {
     return this._organizationRepository.updateApiKey(orgId);
   }
 
-  updateName(orgId: string, name: string) {
+  isTakkatech(org?: { name: string } | null) {
+    return org?.name === TAKKATECH_ORG_NAME;
+  }
+
+  async updateName(orgId: string, name: string) {
+    // Takkatech is identified by its name, renaming it would lock out every Takka admin
+    if (
+      this.isTakkatech(await this.getOrgById(orgId)) !==
+      this.isTakkatech({ name })
+    ) {
+      throw new ForbiddenException('This organization name is reserved');
+    }
+
     return this._organizationRepository.updateName(orgId, name);
   }
 
   getTeam(orgId: string) {
     return this._organizationRepository.getTeam(orgId);
+  }
+
+  getTeamMembers(orgId: string) {
+    return this._organizationRepository.getTeamMembers(orgId);
   }
 
   async setStreak(organizationId: string, type: 'start' | 'end') {
@@ -128,6 +210,9 @@ export class OrganizationService {
         if (!name || name.length < 3) {
           throw new Error('Organization name is required');
         }
+        if (this.isTakkatech({ name })) {
+          throw new ForbiddenException('This organization name is reserved');
+        }
 
         const created = await this._organizationRepository.createOrganizationOnly(
           name
@@ -156,26 +241,165 @@ export class OrganizationService {
       }
 
       const targetOrg = await this.getOrgById(orgId);
-      if (targetOrg?.name !== 'Takkatech') {
+      if (!this.isTakkatech(targetOrg)) {
         throw new Error('Takka admin can only be invited to Takkatech');
       }
     }
 
-    const { organizationId, organizationName, ...inviteBody } = body;
-    const timeLimit = dayjs().add(2, 'day').format('YYYY-MM-DD HH:mm:ss');
-    const id = makeId(5);
+    const invitation = await this._organizationRepository.createInvitation({
+      organizationId: orgId,
+      invitedByUserId: user.id,
+      email: (body.sendEmail && body.email) || null,
+      role: body.role as Role,
+      makeTakkaAdmin: !!body.makeTakkaAdmin,
+      expiresAt: dayjs().add(2, 'day').toDate(),
+    });
+
+    return this.sendInvitation(invitation, body.sendEmail);
+  }
+
+  private async sendInvitation(
+    invitation: OrganizationInvitation,
+    sendEmail: boolean
+  ) {
     const url =
       process.env.FRONTEND_URL +
-      `/?org=${AuthService.signJWT({ ...inviteBody, orgId, timeLimit, id })}`;
+      `/?org=${AuthService.signJWT({
+        email: invitation.email,
+        role: invitation.role,
+        ...(invitation.makeTakkaAdmin ? { makeTakkaAdmin: true } : {}),
+        orgId: invitation.organizationId,
+        timeLimit: dayjs(invitation.expiresAt).format('YYYY-MM-DD HH:mm:ss'),
+        id: invitation.id,
+      })}`;
 
-    if (body.sendEmail) {
+    if (sendEmail && invitation.email) {
       await this._notificationsService.sendEmail(
-        body.email,
+        invitation.email,
         'You have been invited to join an organization',
         `You have been invited to join an organization. Click <a href="${url}">here</a> to join.<br />The link will expire in 2 days.`
       );
     }
     return { url };
+  }
+
+  async listInvitations(org: Organization, user: User) {
+    if (!user.isTakkaAdmin) {
+      this.assertOrgAdmin(org);
+    }
+
+    const invitations =
+      await this._organizationRepository.listPendingInvitations(
+        user.isTakkaAdmin ? undefined : org.id
+      );
+
+    return invitations.filter((f) => user.isTakkaAdmin || !f.makeTakkaAdmin);
+  }
+
+  async resendInvitation(org: Organization, user: User, id: string) {
+    const invitation = await this.getManageableInvitation(org, user, id);
+    const updated = await this._organizationRepository.updateInvitation(
+      invitation.id,
+      { expiresAt: dayjs().add(2, 'day').toDate() }
+    );
+
+    return this.sendInvitation(updated, true);
+  }
+
+  async cancelInvitation(org: Organization, user: User, id: string) {
+    const invitation = await this.getManageableInvitation(org, user, id);
+    await this._organizationRepository.updateInvitation(invitation.id, {
+      status: InvitationStatus.CANCELLED,
+    });
+
+    return { success: true };
+  }
+
+  private async getManageableInvitation(
+    org: Organization,
+    user: User,
+    id: string
+  ) {
+    if (!user.isTakkaAdmin) {
+      this.assertOrgAdmin(org);
+    }
+
+    const invitation = await this._organizationRepository.getInvitationById(id);
+    if (
+      !invitation ||
+      invitation.status !== InvitationStatus.PENDING ||
+      (!user.isTakkaAdmin &&
+        (invitation.makeTakkaAdmin || invitation.organizationId !== org.id))
+    ) {
+      throw new NotFoundException('Invitation not found');
+    }
+
+    if (
+      !user.isTakkaAdmin &&
+      this.getLevel(this.getMyRole(org)) < this.getLevel(invitation.role)
+    ) {
+      throw new ForbiddenException('Unauthorized');
+    }
+
+    return invitation;
+  }
+
+  private getMyRole(org: Organization): Role {
+    // @ts-ignore
+    return org.users?.[0]?.role || 'USER';
+  }
+
+  private getLevel(role: Role) {
+    return role === 'USER' ? 0 : role === 'ADMIN' ? 1 : 2;
+  }
+
+  private assertOrgAdmin(org: Organization) {
+    if (this.getMyRole(org) === 'USER') {
+      throw new ForbiddenException('Unauthorized');
+    }
+  }
+
+  async updateTeamMember(
+    org: Organization,
+    user: User,
+    userId: string,
+    body: UpdateTeamMemberDto
+  ) {
+    this.assertOrgAdmin(org);
+
+    if (userId === user.id) {
+      throw new ForbiddenException('You cannot update your own membership');
+    }
+
+    const member = await this._organizationRepository.getTeamMember(
+      org.id,
+      userId
+    );
+    if (!member) {
+      throw new NotFoundException('User is not part of this organization');
+    }
+
+    const myRole = this.getMyRole(org);
+    if (
+      myRole !== 'SUPERADMIN' &&
+      (this.getLevel(myRole) <= this.getLevel(member.role) ||
+        (body.role && this.getLevel(myRole) < this.getLevel(body.role)))
+    ) {
+      throw new ForbiddenException(
+        'You do not have permission to update this user'
+      );
+    }
+
+    await this._organizationRepository.updateTeamMember(org.id, userId, {
+      role: body.role,
+      disabled: body.disabled,
+    });
+
+    if (body.disabled && this.isTakkatech(org)) {
+      await this._usersRepository.updateTakkaAdmin(userId, false);
+    }
+
+    return { success: true };
   }
 
   async deleteTeamMember(org: Organization, userId: string) {
@@ -185,17 +409,23 @@ export class OrganizationService {
       throw new Error('User is not part of this organization');
     }
 
-    // @ts-ignore
-    const myRole = org.users[0].role;
-    const userRole = findOrgToDelete.users[0].role;
-    const myLevel = myRole === 'USER' ? 0 : myRole === 'ADMIN' ? 1 : 2;
-    const userLevel = userRole === 'USER' ? 0 : userRole === 'ADMIN' ? 1 : 2;
+    const myLevel = this.getLevel(this.getMyRole(org));
+    const userLevel = this.getLevel(findOrgToDelete.users[0].role);
 
     if (myLevel < userLevel) {
       throw new Error('You do not have permission to delete this user');
     }
 
-    return this._organizationRepository.deleteTeamMember(org.id, userId);
+    const deleted = await this._organizationRepository.deleteTeamMember(
+      org.id,
+      userId
+    );
+
+    if (this.isTakkatech(org)) {
+      await this._usersRepository.updateTakkaAdmin(userId, false);
+    }
+
+    return deleted;
   }
 
   disableOrEnableNonSuperAdminUsers(orgId: string, disable: boolean) {
@@ -216,16 +446,39 @@ export class OrganizationService {
     );
   }
 
-  createTakkaAdminUser(
+  async createTakkaAdminUser(
     body: { email: string; password: string },
     ip: string,
-    userAgent: string
+    userAgent: string,
+    inviteId?: string
   ) {
-    return this._organizationRepository.createTakkaAdminUser(
+    const created = await this._organizationRepository.createTakkaAdminUser(
       body,
       this._notificationsService.hasEmailProvider(),
       ip,
       userAgent
     );
+
+    if (inviteId) {
+      await this.acceptInvitation(inviteId);
+    }
+
+    return created;
+  }
+
+  createImpersonationLog(
+    adminId: string,
+    userId: string,
+    organizationId: string
+  ) {
+    return this._organizationRepository.createImpersonationLog(
+      adminId,
+      userId,
+      organizationId
+    );
+  }
+
+  listImpersonationLogs() {
+    return this._organizationRepository.listImpersonationLogs();
   }
 }

@@ -2,10 +2,9 @@
 
 import { Button } from '@gitroom/react/form/button';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
-import useSWR from 'swr';
+import useSWR, { useSWRConfig } from 'swr';
 import React, { useCallback, useEffect, useMemo } from 'react';
 import { useUser } from '@gitroom/takka-postiz/components/layout/user.context';
-import { capitalize } from 'lodash';
 import { useModals } from '@gitroom/takka-postiz/components/layout/new-modal';
 import { Input } from '@gitroom/react/form/input';
 import { useForm, FormProvider, useWatch } from 'react-hook-form';
@@ -16,12 +15,57 @@ import { AddTeamMemberDto } from '@gitroom/nestjs-libraries/dtos/settings/add.te
 import { useToaster } from '@gitroom/react/toaster/toaster';
 import { deleteDialog } from '@gitroom/react/helpers/takka-postiz/delete.dialog';
 import copy from 'copy-to-clipboard';
+import dayjs from 'dayjs';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 
-const TAKKATECH_ORG_NAME = 'Takkatech';
+export const TAKKATECH_ORG_NAME = 'Takkatech';
 const NEW_ORG_VALUE = 'new';
 
-const useTeamInviteOrganizations = (enabled: boolean) => {
+type TeamRole = 'USER' | 'ADMIN' | 'SUPERADMIN';
+
+type Invitation = {
+  id: string;
+  email: string | null;
+  role: TeamRole;
+  makeTakkaAdmin: boolean;
+  expiresAt: string;
+  organization: { id: string; name: string };
+  invitedBy: { email: string };
+};
+
+const getLevel = (role: TeamRole) =>
+  role === 'USER' ? 0 : role === 'ADMIN' ? 1 : 2;
+
+export const useRoleLabel = () => {
+  const t = useT();
+  return useCallback(
+    (role: TeamRole) =>
+      role === 'USER'
+        ? t('user', 'User')
+        : role === 'ADMIN'
+        ? t('admin', 'Admin')
+        : t('super_admin', 'Super Admin'),
+    [t]
+  );
+};
+
+const useInvitations = () => {
+  const fetch = useFetch();
+  const load = useCallback(async () => {
+    return (await fetch('/settings/team/invitations')).json();
+  }, [fetch]);
+
+  return useSWR<Invitation[]>('team-invitations', load, {
+    revalidateOnFocus: false,
+    revalidateOnReconnect: false,
+    revalidateIfStale: false,
+    revalidateOnMount: true,
+    refreshWhenHidden: false,
+    refreshWhenOffline: false,
+  });
+};
+
+export const useTeamInviteOrganizations = (enabled: boolean) => {
   const fetch = useFetch();
   const load = useCallback(async () => {
     return (await fetch('/settings/team/organizations')).json() as Promise<
@@ -58,6 +102,7 @@ export const AddMember = ({
   const fetch = useFetch();
   const toast = useToaster();
   const t = useT();
+  const { mutate } = useSWRConfig();
   const resolver = useMemo(() => {
     return classValidatorResolver(AddTeamMemberDto);
   }, []);
@@ -162,13 +207,15 @@ export const AddMember = ({
       if (values.sendEmail) {
         modals.closeAll();
         toast.show(t('invitation_link_sent', 'Invitation link sent'));
+        await mutate('team-invitations');
         return;
       }
       copy(url);
+      await mutate('team-invitations');
       modals.closeAll();
       toast.show(t('link_copied_to_clipboard', 'Link copied to clipboard'));
     },
-    [fetch, isTakkaAdmin, modals, t, toast]
+    [fetch, isTakkaAdmin, modals, mutate, t, toast]
   );
 
   return (
@@ -252,19 +299,18 @@ export const TeamsComponent = () => {
   const isTakkaAdmin = user?.isTakkaAdmin === true;
   const inviterRole = user?.role || 'USER';
   const { data: organizations = [] } = useTeamInviteOrganizations(isTakkaAdmin);
-  const myLevel = user?.role === 'USER' ? 0 : user?.role === 'ADMIN' ? 1 : 2;
-  const getLevel = useCallback(
-    (role: 'USER' | 'ADMIN' | 'SUPERADMIN') =>
-      role === 'USER' ? 0 : role === 'ADMIN' ? 1 : 2,
-    []
-  );
+  const myLevel = getLevel(inviterRole);
+  const toast = useToaster();
+  const roleLabel = useRoleLabel();
   const loadTeam = useCallback(async () => {
     return (await (await fetch('/settings/team')).json()).users as Array<{
-      id: string;
-      role: 'SUPERADMIN' | 'ADMIN' | 'USER';
+      role: TeamRole;
+      disabled: boolean;
       user: {
         email: string;
         id: string;
+        name: string | null;
+        lastName: string | null;
       };
     }>;
   }, [fetch]);
@@ -313,6 +359,50 @@ export const TeamsComponent = () => {
     [fetch, mutate, t]
   );
 
+  const update = useCallback(
+    (userId: string, body: { role?: TeamRole; disabled?: boolean }) =>
+      async () => {
+        const response = await fetch(`/settings/team/${userId}`, {
+          method: 'PUT',
+          body: JSON.stringify(body),
+        });
+        toast.show(
+          response.ok
+            ? t('team_member_updated', 'Team member updated')
+            : t('team_member_update_failed', 'Failed to update team member'),
+          response.ok ? 'success' : 'warning'
+        );
+        await mutate();
+      },
+    [fetch, mutate, t, toast]
+  );
+
+  const toggleDisabled = useCallback(
+    (userId: string, disabled: boolean) => async () => {
+      if (
+        disabled &&
+        !(await deleteDialog(
+          t(
+            'are_you_sure_disable_team_member',
+            'Are you sure you want to disable this team member?'
+          ),
+          t('yes_confirm', 'Yes, confirm!')
+        ))
+      ) {
+        return;
+      }
+      await update(userId, { disabled })();
+    },
+    [t, update]
+  );
+
+  const canManage = useCallback(
+    (member: { role: TeamRole; user: { id: string } }) =>
+      member.user.id !== user?.id &&
+      (inviterRole === 'SUPERADMIN' || myLevel > getLevel(member.role)),
+    [inviterRole, myLevel, user?.id]
+  );
+
   return (
     <div className="flex flex-col">
       <h3 className="text-[20px]">{t('team_members', 'Team Members')}</h3>
@@ -329,16 +419,56 @@ export const TeamsComponent = () => {
               key={p.user.id}
               className="flex flex-wrap items-center gap-[8px]"
             >
-              <div className="flex-1 min-w-[140px] break-words">
-                {capitalize(p.user.email.split('@')[0]).split('.')[0]}
+              <div className="flex-[2] min-w-[200px] break-words">
+                <div className="flex items-center gap-[8px]">
+                  <span>
+                    {[p.user.name, p.user.lastName].filter(Boolean).join(' ') ||
+                      p.user.email}
+                  </span>
+                  {p.disabled && (
+                    <span className="text-[12px] px-[6px] rounded-[4px] border border-newTableBorder text-newTableText">
+                      {t('disabled', 'Disabled')}
+                    </span>
+                  )}
+                </div>
+                {!!(p.user.name || p.user.lastName) && (
+                  <div className="text-[12px] text-newTableText">
+                    {p.user.email}
+                  </div>
+                )}
               </div>
-              <div className="flex-1 min-w-[80px]">
-                {p.role === 'USER'
-                  ? t('user', 'User')
-                  : p.role === 'ADMIN'
-                  ? t('admin', 'Admin')
-                  : t('super_admin', 'Super Admin')}
+              <div className="flex-1 min-w-[120px]">
+                {canManage(p) ? (
+                  <select
+                    value={p.role}
+                    onChange={(e) =>
+                      update(p.user.id, { role: e.target.value as TeamRole })()
+                    }
+                    className="bg-newBgColorInner h-[32px] border border-newTableBorder rounded-[8px] px-[10px] text-[14px] text-textColor outline-none"
+                  >
+                    {(['USER', 'ADMIN', 'SUPERADMIN'] as TeamRole[])
+                      .filter((role) => getLevel(role) <= myLevel)
+                      .map((role) => (
+                        <option key={role} value={role}>
+                          {roleLabel(role)}
+                        </option>
+                      ))}
+                  </select>
+                ) : (
+                  roleLabel(p.role)
+                )}
               </div>
+              {canManage(p) && (
+                <Button
+                  className="!h-[24px] border border-newTableBorder rounded-[4px] text-[12px]"
+                  onClick={toggleDisabled(p.user.id, !p.disabled)}
+                  secondary={true}
+                >
+                  {p.disabled
+                    ? t('enable', 'Enable')
+                    : t('disable', 'Disable')}
+                </Button>
+              )}
               {+myLevel > +getLevel(p.role) ? (
                 <div className="flex-1 flex justify-end">
                   <Button
@@ -376,6 +506,126 @@ export const TeamsComponent = () => {
             {t('add_another_member', 'Add another member')}
           </Button>
         </div>
+      </div>
+      <PendingInvitations />
+    </div>
+  );
+};
+
+export const PendingInvitations = () => {
+  const fetch = useFetch();
+  const user = useUser();
+  const t = useT();
+  const toast = useToaster();
+  const roleLabel = useRoleLabel();
+  const { data, mutate } = useInvitations();
+  const invitations = Array.isArray(data) ? data : [];
+
+  const resend = useCallback(
+    (invitation: Invitation) => async () => {
+      const response = await fetch(
+        `/settings/team/invitations/${invitation.id}/resend`,
+        { method: 'POST' }
+      );
+      if (!response.ok) {
+        toast.show(t('invitation_failed', 'Invitation failed'), 'warning');
+        return;
+      }
+      const { url } = await response.json();
+      if (invitation.email) {
+        toast.show(t('invitation_link_sent', 'Invitation link sent'));
+      } else {
+        copy(url);
+        toast.show(t('link_copied_to_clipboard', 'Link copied to clipboard'));
+      }
+      await mutate();
+    },
+    [fetch, mutate, t, toast]
+  );
+
+  const cancel = useCallback(
+    (invitation: Invitation) => async () => {
+      if (
+        !(await deleteDialog(
+          t(
+            'are_you_sure_cancel_invitation',
+            'Are you sure you want to cancel this invitation?'
+          ),
+          t('yes_confirm', 'Yes, confirm!')
+        ))
+      ) {
+        return;
+      }
+      const response = await fetch(
+        `/settings/team/invitations/${invitation.id}`,
+        { method: 'DELETE' }
+      );
+      if (!response.ok) {
+        toast.show(
+          t('invitation_cancel_failed', 'Failed to cancel invitation'),
+          'warning'
+        );
+        return;
+      }
+      await mutate();
+    },
+    [fetch, mutate, t, toast]
+  );
+
+  if (!invitations.length) {
+    return null;
+  }
+
+  return (
+    <div className="flex flex-col">
+      <h3 className="text-[20px]">
+        {t('pending_invitations', 'Pending invitations')}
+      </h3>
+      <div className="my-[16px] bg-sixth border-fifth border rounded-[4px] p-[24px] flex flex-col gap-[16px]">
+        {invitations.map((invitation) => (
+          <div
+            key={invitation.id}
+            className="flex flex-wrap items-center gap-[8px]"
+          >
+            <div className="flex-[2] min-w-[200px] break-words">
+              <div>
+                {invitation.email || t('invitation_by_link', 'Invitation by link')}
+              </div>
+              <div className="text-[12px] text-newTableText">
+                {user?.isTakkaAdmin && `${invitation.organization.name} · `}
+                {t('invited_by', 'Invited by')} {invitation.invitedBy.email}
+              </div>
+            </div>
+            <div className="flex-1 min-w-[120px]">
+              {invitation.makeTakkaAdmin
+                ? t('takka_admin', 'Takka admin')
+                : roleLabel(invitation.role)}
+            </div>
+            <div className="flex-1 min-w-[140px] text-[14px] text-newTableText">
+              {dayjs(invitation.expiresAt).isBefore(dayjs())
+                ? t('expired', 'Expired')
+                : `${t('expires_on', 'Expires on')} ${dayjs(
+                    invitation.expiresAt
+                  ).format('DD/MM/YYYY HH:mm')}`}
+            </div>
+            <Button
+              className="!h-[24px] border border-newTableBorder rounded-[4px] text-[12px]"
+              onClick={resend(invitation)}
+              secondary={true}
+            >
+              {invitation.email
+                ? t('resend', 'Resend')
+                : t('copy_link', 'Copy Link')}
+            </Button>
+            <Button
+              className="!h-[24px] border border-newTableBorder rounded-[4px] text-[12px]"
+              onClick={cancel(invitation)}
+              secondary={true}
+            >
+              {t('cancel', 'Cancel')}
+            </Button>
+          </div>
+        ))}
       </div>
     </div>
   );

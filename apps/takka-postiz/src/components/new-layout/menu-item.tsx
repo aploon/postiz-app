@@ -20,7 +20,7 @@ export const MenuItem: FC<{
     );
 
   const className = clsx(
-    'group w-full minCustom:h-[54px] custom:h-[44px] py-[8px] px-[12px] lg:px-[6px] gap-[12px] lg:gap-[4px] flex flex-row lg:flex-col font-[600] items-center justify-start lg:justify-center rounded-[12px] hover:text-textItemFocused hover:bg-boxFocused transition-colors',
+    'group w-full minCustom:h-[54px] custom:h-[44px] py-[8px] px-[12px] lg:px-[4px] gap-[12px] lg:gap-[4px] flex flex-row lg:flex-col font-[600] items-center justify-start lg:justify-center rounded-[12px] hover:text-textItemFocused hover:bg-boxFocused transition-colors',
     isActive ? 'text-textItemFocused bg-boxFocused' : 'text-textItemBlur'
   );
 
@@ -29,7 +29,7 @@ export const MenuItem: FC<{
       <div className="shrink-0 custom:scale-90 transition-transform">
         {icon}
       </div>
-      <div className="text-[14px] lg:text-[10px] leading-[1.1] text-left lg:text-center line-clamp-1 lg:line-clamp-none">
+      <div className="text-[14px] lg:text-[10px] leading-[1.1] lg:max-w-full text-left lg:text-center line-clamp-1 lg:line-clamp-none">
         {label}
       </div>
     </>
