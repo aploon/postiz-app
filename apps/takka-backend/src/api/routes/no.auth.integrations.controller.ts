@@ -70,6 +70,9 @@ export class NoAuthIntegrationsController {
     }
 
     const org = await this._organizationService.getOrgById(organization);
+    if (!org || org.disabled) {
+      throw new Error('Organization not found');
+    }
 
     if (!integrationProvider.customFields) {
       await ioRedis.del(`login:${body.state}`);
@@ -328,6 +331,9 @@ export class NoAuthIntegrationsController {
     }
 
     const org = await this._organizationService.getOrgById(organization);
+    if (!org || org.disabled) {
+      throw new Error('Organization not found');
+    }
 
     return this._integrationService.saveProviderPage(org.id, id, body);
   }
@@ -352,7 +358,11 @@ export class NoAuthIntegrationsController {
       organizationId,
       integrationId
     );
-    if (!integration || integration.internalId !== internalId) {
+    if (
+      !integration ||
+      integration.deletedAt ||
+      integration.internalId !== internalId
+    ) {
       throw new HttpException('Integration not found', 404);
     }
 

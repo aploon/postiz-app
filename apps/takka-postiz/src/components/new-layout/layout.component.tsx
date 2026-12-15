@@ -100,18 +100,18 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
                     onClick={() => setMenuOpen(false)}
                   />
                 )}
-                <div className="hidden lg:flex flex-col bg-newBgColorInner w-[80px] rounded-[12px]" />
+                <div className="hidden lg:flex flex-col bg-newBgColorInner w-[100px] shrink-0 rounded-[12px]" />
                 <div
                   id="left-menu"
                   onClick={() => setMenuOpen(false)}
                   className={clsx(
                     'fixed top-0 bottom-0 start-[0px] z-[600] w-[200px] overflow-y-auto bg-newBgColorInner px-[10px] flex flex-1',
-                    'lg:z-auto lg:flex lg:w-[80px] lg:start-[12px] lg:px-[8px] lg:overflow-visible lg:bg-transparent',
+                    'lg:z-auto lg:flex lg:w-[100px] lg:start-[12px] lg:px-[8px] lg:overflow-visible lg:bg-transparent',
                     !menuOpen && 'hidden',
                     user?.admin && 'pt-[60px]'
                   )}
                 >
-                  <div className="flex flex-col h-full gap-[32px] flex-1 py-[12px]">
+                  <div className="flex flex-col h-full gap-[32px] flex-1 min-w-0 py-[12px]">
                     <Logo />
                     <TopMenu />
                   </div>

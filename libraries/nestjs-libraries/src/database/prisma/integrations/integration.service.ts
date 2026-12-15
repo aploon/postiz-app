@@ -438,7 +438,13 @@ export class IntegrationService {
       data.integration
     );
 
-    if (!getIntegration || !originalIntegration) {
+    if (
+      !getIntegration ||
+      !originalIntegration ||
+      getIntegration.deletedAt ||
+      getIntegration.disabled ||
+      originalIntegration.deletedAt
+    ) {
       return;
     }
 

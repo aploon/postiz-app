@@ -188,7 +188,7 @@ export const Sets: FC = () => {
                   </div>
                   <div className="flex flex-col justify-center">
                     <div>
-                      <Button onClick={deleteSet(p)}>
+                      <Button className="!bg-red-500/15 !text-red-400 hover:!bg-red-500/25" onClick={deleteSet(p)}>
                         {t('delete', 'Delete')}
                       </Button>
                     </div>

@@ -124,7 +124,7 @@ const ActionButton = ({
     className={clsx(
       'h-[36px] px-[14px] rounded-[8px] text-[13px] font-[500] border cursor-pointer transition-all whitespace-nowrap',
       danger
-        ? 'border-newTableBorder text-red-400 hover:bg-red-500/10'
+        ? 'border-transparent bg-red-500/15 text-red-400 hover:bg-red-500/25'
         : 'border-newTableBorder bg-newBgColorInner text-textColor hover:bg-boxHover'
     )}
   >

@@ -195,6 +195,26 @@ export class AuthController {
         }
       }
 
+      // Team-invite flow: the invitation was handled by this login.
+      if (typeof req?.cookies?.org === 'string' && req.cookies.org) {
+        response.cookie('org', '', {
+          domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
+          path: '/',
+          ...(!process.env.NOT_SECURED
+            ? {
+                secure: true,
+                httpOnly: true,
+                sameSite: 'none',
+              }
+            : {}),
+          expires: new Date(0),
+        });
+
+        if (process.env.NOT_SECURED) {
+          response.header('org', '');
+        }
+      }
+
       response.header('reload', 'true');
       response.status(200).json({
         login: true,

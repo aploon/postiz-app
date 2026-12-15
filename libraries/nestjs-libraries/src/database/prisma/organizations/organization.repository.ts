@@ -1,5 +1,9 @@
-import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
 import {
+  PrismaRepository,
+  PrismaTransaction,
+} from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
+import {
+  InvitationStatus,
   PostRequestStatus,
   Role,
   ShortLinkPreference,
@@ -9,6 +13,8 @@ import { Injectable } from '@nestjs/common';
 import { AuthService } from '@gitroom/helpers/auth/auth.service';
 import { CreateOrgUserDto } from '@gitroom/nestjs-libraries/dtos/auth/create.org.user.dto';
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
+
+export const TAKKATECH_ORG_NAME = 'Takkatech';
 
 const DISPLAY_POST_REQUEST_STATUSES: PostRequestStatus[] = [
   PostRequestStatus.APPROVED,
@@ -23,7 +29,10 @@ export class OrganizationRepository {
     private _organization: PrismaRepository<'organization'>,
     private _userOrg: PrismaRepository<'userOrganization'>,
     private _user: PrismaRepository<'user'>,
-    private _postRequest: PrismaRepository<'postRequest'>
+    private _postRequest: PrismaRepository<'postRequest'>,
+    private _invitation: PrismaRepository<'organizationInvitation'>,
+    private _impersonationLog: PrismaRepository<'impersonationLog'>,
+    private _transaction: PrismaTransaction
   ) {}
 
   createMaxUser(id: string, name: string, saasName: string, email: string) {
@@ -69,6 +78,7 @@ export class OrganizationRepository {
     return this._organization.model.organization.findFirst({
       where: {
         apiKey: api,
+        disabled: false,
       },
       include: {
         subscription: {
@@ -96,6 +106,7 @@ export class OrganizationRepository {
         select: {
           id: true,
           name: true,
+          disabled: true,
           createdAt: true,
           _count: {
             select: {
@@ -135,6 +146,7 @@ export class OrganizationRepository {
         return {
           id: org.id,
           name: org.name,
+          disabled: org.disabled,
           createdAt: org.createdAt,
           usersCount: org._count.users,
           postRequestsCount: org._count.postRequests,
@@ -189,16 +201,26 @@ export class OrganizationRepository {
             },
           },
           {
+            organization: {
+              name: {
+                contains: name,
+                mode: 'insensitive',
+              },
+            },
+          },
+          {
             user: {
               OR: [
                 {
                   name: {
                     contains: name,
+                    mode: 'insensitive',
                   },
                 },
                 {
                   email: {
                     contains: name,
+                    mode: 'insensitive',
                   },
                 },
                 {
@@ -213,9 +235,11 @@ export class OrganizationRepository {
       },
       select: {
         id: true,
+        role: true,
         organization: {
           select: {
             id: true,
+            name: true,
           },
         },
         user: {
@@ -226,6 +250,34 @@ export class OrganizationRepository {
           },
         },
       },
+    });
+  }
+
+  createImpersonationLog(
+    adminId: string,
+    userId: string,
+    organizationId: string
+  ) {
+    return this._impersonationLog.model.impersonationLog.create({
+      data: {
+        adminId,
+        userId,
+        organizationId,
+      },
+    });
+  }
+
+  listImpersonationLogs() {
+    return this._impersonationLog.model.impersonationLog.findMany({
+      select: {
+        id: true,
+        createdAt: true,
+        admin: { select: { email: true } },
+        user: { select: { email: true } },
+        organization: { select: { name: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
     });
   }
 
@@ -258,6 +310,7 @@ export class OrganizationRepository {
   async getOrgsByUserId(userId: string) {
     return this._organization.model.organization.findMany({
       where: {
+        disabled: false,
         users: {
           some: {
             userId,
@@ -283,6 +336,7 @@ export class OrganizationRepository {
           },
         },
       },
+      orderBy: { createdAt: 'asc' },
     });
   }
 
@@ -292,6 +346,157 @@ export class OrganizationRepository {
         id,
       },
     });
+  }
+
+  updateDisabled(id: string, disabled: boolean) {
+    return this._organization.model.organization.update({
+      where: {
+        id,
+      },
+      data: {
+        disabled,
+        // Channels are not turned back on with the organization, so that
+        // nothing is posted before someone checked them
+        ...(disabled
+          ? {
+              Integration: {
+                updateMany: {
+                  where: { disabled: false, deletedAt: null },
+                  data: { disabled: true },
+                },
+              },
+            }
+          : {}),
+      },
+      select: {
+        id: true,
+        disabled: true,
+      },
+    });
+  }
+
+  getScheduledWork(id: string) {
+    return this._organization.model.organization.findUnique({
+      where: {
+        id,
+      },
+      select: {
+        post: {
+          where: {
+            parentPostId: null,
+            OR: [
+              { state: 'QUEUE' },
+              { childrenPost: { some: {} } },
+              { intervalInDays: { not: null } },
+            ],
+          },
+          select: { id: true },
+        },
+        autoPost: { select: { id: true } },
+      },
+    });
+  }
+
+  // Permanently removes the organization with everything that belongs to it.
+  // Users are kept, only their membership is removed. The order follows the
+  // foreign keys: an entity is deleted before the ones it points to.
+  deleteOrganization(id: string) {
+    const byOrg = { where: { organizationId: id } };
+
+    return this._transaction.model.$transaction(
+      async (tx) => {
+        await tx.payoutProblems.deleteMany({
+          where: { order: { messageGroup: { buyerOrganizationId: id } } },
+        });
+        await tx.orderItems.deleteMany({
+          where: {
+            OR: [
+              { order: { messageGroup: { buyerOrganizationId: id } } },
+              { integration: { organizationId: id } },
+            ],
+          },
+        });
+        await tx.orders.deleteMany({
+          where: { messageGroup: { buyerOrganizationId: id } },
+        });
+        await tx.messages.deleteMany({
+          where: { group: { buyerOrganizationId: id } },
+        });
+        await tx.messagesGroup.deleteMany({
+          where: { buyerOrganizationId: id },
+        });
+
+        await tx.tagsPosts.deleteMany({
+          where: {
+            OR: [{ post: { organizationId: id } }, { tag: { orgId: id } }],
+          },
+        });
+        await tx.comments.deleteMany({
+          where: {
+            OR: [{ organizationId: id }, { post: { organizationId: id } }],
+          },
+        });
+        await tx.errors.deleteMany({
+          where: {
+            OR: [{ organizationId: id }, { post: { organizationId: id } }],
+          },
+        });
+        await tx.post.deleteMany(byOrg);
+
+        await tx.plugs.deleteMany(byOrg);
+        await tx.exisingPlugData.deleteMany({
+          where: { integration: { organizationId: id } },
+        });
+        await tx.integrationsWebhooks.deleteMany({
+          where: {
+            OR: [
+              { integration: { organizationId: id } },
+              { webhook: { organizationId: id } },
+            ],
+          },
+        });
+        await tx.integration.deleteMany(byOrg);
+        await tx.customer.deleteMany({ where: { orgId: id } });
+        await tx.webhooks.deleteMany(byOrg);
+        await tx.tags.deleteMany({ where: { orgId: id } });
+        await tx.autoPost.deleteMany(byOrg);
+        await tx.sets.deleteMany(byOrg);
+        await tx.signatures.deleteMany(byOrg);
+        await tx.thirdParty.deleteMany(byOrg);
+        await tx.notifications.deleteMany(byOrg);
+        await tx.gitHub.deleteMany(byOrg);
+        await tx.credits.deleteMany(byOrg);
+        await tx.usedCodes.deleteMany({ where: { orgId: id } });
+        await tx.subscription.deleteMany(byOrg);
+
+        await tx.oAuthAuthorization.deleteMany({
+          where: {
+            OR: [{ organizationId: id }, { oauthApp: { organizationId: id } }],
+          },
+        });
+        await tx.oAuthApp.deleteMany(byOrg);
+
+        await tx.media.deleteMany(byOrg);
+        await tx.postRequest.deleteMany(byOrg);
+        await tx.postRequestCategory.deleteMany(byOrg);
+        await tx.otherRequest.deleteMany(byOrg);
+
+        await tx.mastra_messages.deleteMany({ where: { resourceId: id } });
+        await tx.mastra_threads.deleteMany({ where: { resourceId: id } });
+        await tx.mastra_scorers.deleteMany({ where: { resourceId: id } });
+        await tx.mastra_resources.deleteMany({ where: { id } });
+
+        await tx.organizationInvitation.deleteMany(byOrg);
+        await tx.impersonationLog.deleteMany(byOrg);
+        await tx.userOrganization.deleteMany(byOrg);
+
+        return tx.organization.delete({
+          where: { id },
+          select: { id: true, name: true },
+        });
+      },
+      { timeout: 120000 }
+    );
   }
 
   createOrganizationOnly(name: string) {
@@ -311,6 +516,7 @@ export class OrganizationRepository {
 
   listAllForInvite() {
     return this._organization.model.organization.findMany({
+      where: { disabled: false },
       select: {
         id: true,
         name: true,
@@ -474,6 +680,7 @@ export class OrganizationRepository {
       },
       select: {
         users: {
+          where: { disabled: false, organization: { disabled: false } },
           select: {
             role: true,
             user: {
@@ -491,6 +698,105 @@ export class OrganizationRepository {
     });
   }
 
+  async getTeamMembers(orgId: string) {
+    return this._organization.model.organization.findUnique({
+      where: {
+        id: orgId,
+      },
+      select: {
+        users: {
+          select: {
+            role: true,
+            disabled: true,
+            user: {
+              select: {
+                id: true,
+                email: true,
+                name: true,
+                lastName: true,
+              },
+            },
+          },
+          orderBy: { createdAt: 'asc' },
+        },
+      },
+    });
+  }
+
+  getTeamMember(orgId: string, userId: string) {
+    return this._userOrg.model.userOrganization.findUnique({
+      where: {
+        userId_organizationId: {
+          userId,
+          organizationId: orgId,
+        },
+      },
+    });
+  }
+
+  updateTeamMember(
+    orgId: string,
+    userId: string,
+    data: { role?: Role; disabled?: boolean }
+  ) {
+    return this._userOrg.model.userOrganization.update({
+      where: {
+        userId_organizationId: {
+          userId,
+          organizationId: orgId,
+        },
+      },
+      data,
+    });
+  }
+
+  createInvitation(data: {
+    organizationId: string;
+    invitedByUserId: string;
+    email: string | null;
+    role: Role;
+    makeTakkaAdmin: boolean;
+    expiresAt: Date;
+  }) {
+    return this._invitation.model.organizationInvitation.create({ data });
+  }
+
+  getInvitationById(id: string) {
+    return this._invitation.model.organizationInvitation.findUnique({
+      where: { id },
+    });
+  }
+
+  listPendingInvitations(orgId?: string) {
+    return this._invitation.model.organizationInvitation.findMany({
+      where: {
+        status: InvitationStatus.PENDING,
+        organization: { disabled: false },
+        ...(orgId ? { organizationId: orgId } : {}),
+      },
+      select: {
+        id: true,
+        email: true,
+        role: true,
+        makeTakkaAdmin: true,
+        expiresAt: true,
+        organization: { select: { id: true, name: true } },
+        invitedBy: { select: { email: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  updateInvitation(
+    id: string,
+    data: { status?: InvitationStatus; expiresAt?: Date }
+  ) {
+    return this._invitation.model.organizationInvitation.update({
+      where: { id },
+      data,
+    });
+  }
+
   getAllUsersOrgs(orgId: string) {
     return this._organization.model.organization.findUnique({
       where: {
@@ -498,6 +804,7 @@ export class OrganizationRepository {
       },
       select: {
         users: {
+          where: { disabled: false, organization: { disabled: false } },
           select: {
             user: {
               select: {
@@ -562,7 +869,7 @@ export class OrganizationRepository {
 
   async ensureTakkatechOrganization() {
     const existing = await this._organization.model.organization.findFirst({
-      where: { name: 'Takkatech' },
+      where: { name: TAKKATECH_ORG_NAME },
     });
 
     if (existing) {
@@ -571,7 +878,7 @@ export class OrganizationRepository {
 
     return this._organization.model.organization.create({
       data: {
-        name: 'Takkatech',
+        name: TAKKATECH_ORG_NAME,
         apiKey: AuthService.fixedEncryption(makeId(20)),
         allowTrial: true,
         isTrailing: true,

@@ -3,7 +3,9 @@ import {
   Controller,
   Get,
   HttpException,
+  Param,
   Post,
+  Put,
   Query,
 } from '@nestjs/common';
 import { GetUserFromRequest } from '@gitroom/nestjs-libraries/user/user.from.request';
@@ -13,6 +15,9 @@ import { ErrorsService } from '@gitroom/nestjs-libraries/database/prisma/errors/
 import { AdminStatsService } from '@gitroom/nestjs-libraries/database/prisma/admin-stats/admin-stats.service';
 import { MonthlyRequestsReportService } from '@gitroom/nestjs-libraries/database/prisma/requests/monthly-requests-report.service';
 import { SendMonthlyRequestsReportDto } from '@gitroom/nestjs-libraries/dtos/requests/send-monthly-requests-report.dto';
+import { UsersService } from '@gitroom/nestjs-libraries/database/prisma/users/users.service';
+import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.service';
+import { UpdateTakkaAdminDto } from '@gitroom/nestjs-libraries/dtos/users/update.takka.admin.dto';
 import dayjs from 'dayjs';
 
 @ApiTags('Admin')
@@ -21,7 +26,9 @@ export class AdminController {
   constructor(
     private _errorsService: ErrorsService,
     private _adminStatsService: AdminStatsService,
-    private _monthlyRequestsReportService: MonthlyRequestsReportService
+    private _monthlyRequestsReportService: MonthlyRequestsReportService,
+    private _usersService: UsersService,
+    private _organizationService: OrganizationService
   ) {}
 
   private assertSuperAdmin(user: User) {
@@ -47,6 +54,37 @@ export class AdminController {
       body.to,
       body.organizationId
     );
+  }
+
+  @Get('/users')
+  async listUsers(
+    @GetUserFromRequest() user: User,
+    @Query('page') page = '1',
+    @Query('search') search?: string,
+    @Query('organizationId') organizationId?: string
+  ) {
+    this.assertTakkaAdmin(user);
+    return this._usersService.listUsers(user, {
+      page: Number(page) || 1,
+      search,
+      organizationId,
+    });
+  }
+
+  @Put('/users/:id/takka-admin')
+  async updateTakkaAdmin(
+    @GetUserFromRequest() user: User,
+    @Param('id') id: string,
+    @Body() body: UpdateTakkaAdminDto
+  ) {
+    this.assertTakkaAdmin(user);
+    return this._usersService.updateTakkaAdmin(user, id, body.isTakkaAdmin);
+  }
+
+  @Get('/impersonations')
+  async listImpersonations(@GetUserFromRequest() user: User) {
+    this.assertSuperAdmin(user);
+    return this._organizationService.listImpersonationLogs();
   }
 
   @Get('/errors')

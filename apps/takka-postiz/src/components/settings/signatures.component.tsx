@@ -111,7 +111,7 @@ export const SignaturesComponent: FC<{
                   </div>
                   <div className="flex justify-center">
                     <div>
-                      <Button onClick={deleteSignature(p)}>
+                      <Button className="!bg-red-500/15 !text-red-400 hover:!bg-red-500/25" onClick={deleteSignature(p)}>
                         {t('delete', 'Delete')}
                       </Button>
                     </div>

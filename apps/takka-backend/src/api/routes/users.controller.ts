@@ -172,11 +172,40 @@ export class UsersController {
   async setImpersonate(
     @GetUserFromRequest() user: User,
     @Body('id') id: string,
+    @Req() req: Request,
     @Res({ passthrough: true }) response: Response
   ) {
     if (!user.isSuperAdmin) {
       throw new HttpException('Unauthorized', 400);
     }
+
+    const loadImpersonate = id ? await this._orgService.getUserOrg(id) : null;
+    if (id && !loadImpersonate) {
+      throw new HttpException('User not found', 400);
+    }
+
+    if (loadImpersonate) {
+      await this._orgService.createImpersonationLog(
+        // @ts-ignore
+        req.impersonatedBy || user.id,
+        loadImpersonate.user.id,
+        loadImpersonate.organization.id
+      );
+    }
+
+    // Start on the organization that was picked, and drop it when leaving
+    const showorg = loadImpersonate?.organization?.id || '';
+    response.cookie('showorg', showorg, {
+      domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
+      ...(!process.env.NOT_SECURED
+        ? {
+            secure: true,
+            httpOnly: true,
+            sameSite: 'none',
+          }
+        : {}),
+      expires: new Date(Date.now() + 1000 * 60 * 60 * 24 * 365),
+    });
 
     response.cookie('impersonate', id, {
       domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
@@ -192,6 +221,7 @@ export class UsersController {
 
     if (process.env.NOT_SECURED) {
       response.header('impersonate', id);
+      response.header('showorg', showorg);
     }
   }
 
@@ -255,7 +285,8 @@ export class UsersController {
       user.id,
       getOrgFromCookie.id,
       getOrgFromCookie.orgId,
-      getOrgFromCookie.role
+      getOrgFromCookie.role,
+      getOrgFromCookie.makeTakkaAdmin
     );
 
     response.status(200).json({

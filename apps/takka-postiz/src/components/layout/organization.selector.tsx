@@ -1,15 +1,27 @@
 'use client';
 
-import React, { FC, useCallback, useMemo } from 'react';
+import React, { FC, useCallback, useMemo, useState } from 'react';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import useSWR from 'swr';
 import { useUser } from '@gitroom/takka-postiz/components/layout/user.context';
 import clsx from 'clsx';
+import { useClickOutside } from '@mantine/hooks';
+import { useToaster } from '@gitroom/react/toaster/toaster';
+import { useT } from '@gitroom/react/translation/get.transation.service.client';
+import {
+  CheckmarkIcon,
+  ChevronDownIcon,
+} from '@gitroom/takka-postiz/components/ui/icons';
+
 export const OrganizationSelector: FC<{ asOpenSelect?: boolean }> = ({
   asOpenSelect,
 }) => {
   const fetch = useFetch();
   const user = useUser();
+  const toaster = useToaster();
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const ref = useClickOutside(() => setOpen(false));
   const load = useCallback(async () => {
     return await (await fetch('/user/organizations')).json();
   }, []);
@@ -22,21 +34,30 @@ export const OrganizationSelector: FC<{ asOpenSelect?: boolean }> = ({
   });
   const current = useMemo(() => {
     return data?.find((d: any) => d.id === user?.orgId);
-  }, [data]);
-  const withoutCurrent = useMemo(() => {
-    return data?.filter((d: any) => d.id !== user?.orgId);
-  }, [current, data]);
+  }, [data, user?.orgId]);
   const changeOrg = useCallback(
     (org: { name: string; id: string }) => async () => {
-      await fetch('/user/change-org', {
+      setOpen(false);
+      if (org.id === user?.orgId) {
+        return;
+      }
+      const response = await fetch('/user/change-org', {
         method: 'POST',
         body: JSON.stringify({
           id: org.id,
         }),
       });
-      window.location.reload();
+      if (!response.ok) {
+        toaster.show(
+          t('change_organization_failed', 'Failed to change organization'),
+          'warning'
+        );
+        return;
+      }
+      // The current page may not be available with the role in the new organization
+      window.location.href = '/dashboard';
     },
-    []
+    [fetch, t, toaster, user?.orgId]
   );
   if (isLoading || (!isLoading && data?.length === 1)) {
     return null;
@@ -44,12 +65,18 @@ export const OrganizationSelector: FC<{ asOpenSelect?: boolean }> = ({
   return (
     <>
       <div className="hover:text-newTextColor">
-        <div className="group text-[12px] relative">
+        <div className="text-[12px] relative" ref={ref}>
           {asOpenSelect && (
-            <div className="bg-btnPrimary !flex !relative max-w-[500px] mx-auto py-[12px] px-[12px]">Select Organization</div>
+            <div className="bg-btnPrimary !flex !relative max-w-[500px] mx-auto py-[12px] px-[12px]">{t('select_organization', 'Select organization')}</div>
           )}
           {!asOpenSelect && (
-            <div className="flex items-center">
+            <button
+              type="button"
+              onClick={() => setOpen(!open)}
+              aria-expanded={open}
+              title={current?.name}
+              className="flex items-center gap-[6px]"
+            >
               <svg
                 className={user?.tier.current === 'FREE' ? 'animate-bounce drop-shadow-glow': ''}
                 width="24"
@@ -63,19 +90,34 @@ export const OrganizationSelector: FC<{ asOpenSelect?: boolean }> = ({
                   fill="currentColor"
                 />
               </svg>
-            </div>
+              <span className="hidden lg:block max-w-[140px] truncate">
+                {current?.name}
+              </span>
+              <ChevronDownIcon size={14} rotated={open} />
+            </button>
           )}
-          {data?.length > 1 && (
+          {data?.length > 1 && (open || asOpenSelect) && (
             <div
               className={clsx(
-                'hidden py-[12px] px-[12px] group-hover:flex absolute top-[100%] end-0 bg-third border-tableBorder border gap-[12px] cursor-pointer flex-col z-[99] min-w-[100px]',
+                'flex flex-col absolute top-[100%] end-0 mt-[8px] p-[6px] gap-[2px] bg-newBgColorInner border border-newTableBorder rounded-[8px] menu-shadow z-[99] min-w-[200px] max-h-[320px] overflow-y-auto',
                 asOpenSelect ? '!flex !relative max-w-[500px] mx-auto mb-[10px]' : '',
               )}
             >
               {data?.map((org: { name: string; id: string }) => (
-                <div key={org.id} onClick={changeOrg(org)}>
-                  {org.name}
-                </div>
+                <button
+                  type="button"
+                  key={org.id}
+                  onClick={changeOrg(org)}
+                  className={clsx(
+                    'flex items-center justify-between gap-[12px] w-full text-start px-[10px] py-[8px] rounded-[6px] hover:bg-boxHover',
+                    org.id === user?.orgId && 'text-newTextColor font-[600]'
+                  )}
+                >
+                  <span className="truncate">{org.name}</span>
+                  {org.id === user?.orgId && (
+                    <CheckmarkIcon className="shrink-0" />
+                  )}
+                </button>
               ))}
             </div>
           )}

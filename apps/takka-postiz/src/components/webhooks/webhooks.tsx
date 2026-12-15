@@ -90,7 +90,7 @@ export const Webhooks: FC = () => {
                   </div>
                   <div className="flex flex-col justify-center">
                     <div>
-                      <Button onClick={deleteHook(p)}>
+                      <Button className="!bg-red-500/15 !text-red-400 hover:!bg-red-500/25" onClick={deleteHook(p)}>
                         {t('delete', 'Delete')}
                       </Button>
                     </div>
